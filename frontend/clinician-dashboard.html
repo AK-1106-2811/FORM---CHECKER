@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Clinician Dashboard</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #121821;
+    --border: #263140;
+    --ink: #f2f5f8;
+    --muted: #93a1b0;
+    --accent: #2fb8ac;
+    --warn: #e2574c;
+    --header-bg: #1a2330;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    padding: 28px 32px 60px;
+  }
+  header.app-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 16px;
+    margin-bottom: 24px;
+  }
+  header.app-header h1 { font-size: 19px; font-weight: 700; margin: 0; letter-spacing: 0.01em; }
+  header.app-header .tag { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  .lookup {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 24px;
+  }
+  .lookup label { font-size: 12px; color: var(--muted); }
+  .lookup input {
+    background: #0d1319;
+    border: 1px solid var(--border);
+    color: var(--ink);
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    min-width: 200px;
+  }
+  .lookup button {
+    background: var(--accent);
+    color: #04211d;
+    border: none;
+    font-weight: 700;
+    padding: 9px 16px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .lookup button.secondary {
+    background: transparent;
+    color: var(--ink);
+    border: 1px solid var(--border);
+    font-weight: 500;
+  }
+  .lookup .status { font-size: 12px; color: var(--muted); margin-left: auto; }
+
+  .telemetry-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+    margin-bottom: 28px;
+  }
+  .telemetry-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 14px 16px;
+  }
+  .telemetry-card .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .telemetry-card .value { font-size: 24px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .telemetry-card .sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+  table.session-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  table.session-table th {
+    background: var(--header-bg);
+    text-align: left;
+    padding: 10px 12px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+  table.session-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+  }
+  table.session-table tr:last-child td { border-bottom: none; }
+  .flag-yes { color: var(--warn); font-weight: 700; }
+  .flag-no { color: var(--muted); }
+
+  section h2 {
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 0 0 10px;
+  }
+
+  .empty-state {
+    color: var(--muted);
+    font-size: 13px;
+    padding: 30px 0;
+    text-align: center;
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+  }
+</style>
+</head>
+<body>
+<header class="app-header">
+  <h1>Clinician Dashboard</h1>
+  <span class="tag">Range of Motion Review</span>
+</header>
+
+<div class="lookup">
+  <label for="patientId">Patient ID</label>
+  <input id="patientId" type="text" placeholder="e.g. patient-042" />
+  <button id="loadBtn">Load sessions</button>
+  <button id="downloadBtn" class="secondary">Download PDF report</button>
+  <span class="status" id="status"></span>
+</div>
+
+<div class="telemetry-grid" id="telemetryGrid"></div>
+
+<section>
+  <h2>Session history</h2>
+  <div id="tableWrap"></div>
+</section>
+
+<script>
+const BACKEND = "http://localhost:8080";
+
+const patientIdInput = document.getElementById("patientId");
+const loadBtn = document.getElementById("loadBtn");
+const downloadBtn = document.getElementById("downloadBtn");
+const statusEl = document.getElementById("status");
+const telemetryGrid = document.getElementById("telemetryGrid");
+const tableWrap = document.getElementById("tableWrap");
+
+loadBtn.addEventListener("click", loadSessions);
+patientIdInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") loadSessions();
+});
+downloadBtn.addEventListener("click", downloadReport);
+
+async function loadSessions() {
+  const patientId = patientIdInput.value.trim();
+  if (!patientId) {
+    statusEl.textContent = "Enter a patient ID first.";
+    return;
+  }
+
+  statusEl.textContent = "Loading…";
+  try {
+    const response = await fetch(`${BACKEND}/api/patients/${encodeURIComponent(patientId)}/sessions`);
+    if (!response.ok) {
+      statusEl.textContent = `Failed to load sessions (${response.status}).`;
+      renderEmpty();
+      return;
+    }
+    const sessions = await response.json();
+    renderTelemetry(sessions);
+    renderTable(sessions);
+    statusEl.textContent = sessions.length
+      ? `${sessions.length} session(s) loaded.`
+      : "No sessions on record for this patient.";
+  } catch (err) {
+    statusEl.textContent = "Could not reach the backend.";
+    console.error(err);
+    renderEmpty();
+  }
+}
+
+function renderEmpty() {
+  telemetryGrid.innerHTML = "";
+  tableWrap.innerHTML = `<div class="empty-state">No data to display.</div>`;
+}
+
+function renderTelemetry(sessions) {
+  if (!sessions.length) {
+    telemetryGrid.innerHTML = "";
+    return;
+  }
+
+  const totalReps = sessions.reduce((sum, s) => sum + (s.repCount ?? 0), 0);
+  const avgReps = totalReps / sessions.length;
+  const latest = sessions[sessions.length - 1];
+  const asymmetryEvents = sessions.reduce((sum, s) => sum + (s.asymmetryLogs?.length ?? 0), 0);
+  const loadShiftEvents = sessions.reduce(
+    (sum, s) => sum + (s.asymmetryLogs?.filter(l => l.loadShiftEvent).length ?? 0), 0
+  );
+
+  const cards = [
+    { label: "Sessions on record", value: sessions.length, sub: "" },
+    { label: "Avg reps / session", value: avgReps.toFixed(1), sub: `${totalReps} total reps` },
+    { label: "Latest flexion", value: formatDeg(latest.maxFlexionAngleDegrees), sub: latest.sessionDate ?? "" },
+    { label: "Latest extension", value: formatDeg(latest.maxExtensionAngleDegrees), sub: latest.sessionDate ?? "" },
+    { label: "Asymmetry events logged", value: asymmetryEvents, sub: `${loadShiftEvents} load-shift flags` }
+  ];
+
+  telemetryGrid.innerHTML = cards.map(c => `
+    <div class="telemetry-card">
+      <div class="label">${c.label}</div>
+      <div class="value">${c.value}</div>
+      <div class="sub">${c.sub}</div>
+    </div>
+  `).join("");
+}
+
+function renderTable(sessions) {
+  if (!sessions.length) {
+    tableWrap.innerHTML = `<div class="empty-state">No sessions to display.</div>`;
+    return;
+  }
+
+  const rows = sessions.map(s => `
+    <tr>
+      <td>${s.sessionDate ?? "-"}</td>
+      <td>${escapeHtml(s.exerciseType ?? "-")}</td>
+      <td>${formatDeg(s.maxFlexionAngleDegrees)}</td>
+      <td>${formatDeg(s.maxExtensionAngleDegrees)}</td>
+      <td>${s.repCount ?? "-"}</td>
+      <td>${s.asymmetryLogs?.length ?? 0}</td>
+      <td class="${hasLoadShift(s) ? "flag-yes" : "flag-no"}">${hasLoadShift(s) ? "YES" : "-"}</td>
+    </tr>
+  `).join("");
+
+  tableWrap.innerHTML = `
+    <table class="session-table">
+      <thead>
+        <tr>
+          <th>Date</th><th>Exercise</th><th>Max Flexion</th><th>Max Extension</th>
+          <th>Reps</th><th>Asymmetry logs</th><th>Load shift</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+}
+
+function hasLoadShift(session) {
+  return (session.asymmetryLogs ?? []).some(l => l.loadShiftEvent);
+}
+
+function formatDeg(value) {
+  return value == null ? "-" : `${Number(value).toFixed(1)}°`;
+}
+
+function escapeHtml(str) {
+  const div = document.createElement("div");
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+async function downloadReport() {
+  const patientId = patientIdInput.value.trim();
+  if (!patientId) {
+    statusEl.textContent = "Enter a patient ID first.";
+    return;
+  }
+  statusEl.textContent = "Generating PDF…";
+  try {
+    const response = await fetch(`${BACKEND}/api/reports/download/${encodeURIComponent(patientId)}`);
+    if (!response.ok) {
+      statusEl.textContent = response.status === 404
+        ? "No sessions found for this patient - nothing to report."
+        : `Report generation failed (${response.status}).`;
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `pt-report-${patientId}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    statusEl.textContent = "Report downloaded.";
+  } catch (err) {
+    statusEl.textContent = "Could not reach the backend.";
+    console.error(err);
+  }
+}
+</script>
+</body>
+</html>

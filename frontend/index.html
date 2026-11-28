@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Form Checker</title>
+<style>
+  :root {
+    --ink: #1b1d1f;
+    --muted: #6b7077;
+    --line: #dfe2e6;
+    --accent: #1d6f5c;
+    --accent-soft: #e6f2ef;
+    --bad: #a13d2d;
+    --bad-soft: #fbecea;
+    --bg: #fafafa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    justify-content: center;
+    padding: 40px 20px;
+  }
+  main { width: 100%; max-width: 760px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 28px; font-size: 14px; }
+  .stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #111;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  video, canvas {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1); /* mirror, feels natural for a webcam */
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 16px;
+    flex-wrap: wrap;
+  }
+  select, button {
+    font-size: 14px;
+    padding: 10px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: white;
+    cursor: pointer;
+  }
+  button.primary { background: var(--ink); color: white; border-color: var(--ink); }
+  button.primary:disabled { opacity: 0.4; cursor: not-allowed; }
+  button.stop { background: var(--bad); color: white; border-color: var(--bad); }
+  .status { font-size: 13px; color: var(--muted); margin-left: auto; }
+  .result {
+    margin-top: 20px;
+    padding: 18px 20px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    display: none;
+  }
+  .result.pass { display: block; background: var(--accent-soft); border-color: var(--accent); }
+  .result.fail { display: block; background: var(--bad-soft); border-color: var(--bad); }
+  .result .verdict { font-size: 17px; font-weight: 600; margin: 0 0 6px; }
+  .result.pass .verdict { color: var(--accent); }
+  .result.fail .verdict { color: var(--bad); }
+  .result .detail { font-size: 14px; color: var(--ink); margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Workout form checker</h1>
+  <p class="sub">Record one rep, and it's compared against a reference angle sequence for that movement.</p>
+
+  <div class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </div>
+
+  <div class="controls">
+    <select id="workout">
+      <option value="squat">Squat</option>
+    </select>
+    <button id="startBtn" class="primary" disabled>Start recording</button>
+    <button id="stopBtn" class="stop" style="display:none">Stop &amp; check form</button>
+    <span class="status" id="status">Loading pose model…</span>
+  </div>
+
+  <div class="result" id="result">
+    <p class="verdict" id="verdict"></p>
+    <p class="detail" id="detail"></p>
+  </div>
+</main>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver, DrawingUtils } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest";
+
+const video = document.getElementById("video");
+const overlay = document.getElementById("overlay");
+const ctx = overlay.getContext("2d");
+const startBtn = document.getElementById("startBtn");
+const stopBtn = document.getElementById("stopBtn");
+const statusEl = document.getElementById("status");
+const workoutSelect = document.getElementById("workout");
+const resultEl = document.getElementById("result");
+const verdictEl = document.getElementById("verdict");
+const detailEl = document.getElementById("detail");
+
+// Change this if your backend runs somewhere other than localhost:8080
+const BACKEND_URL = "http://localhost:8080/api/check-form";
+
+let poseLandmarker;
+let recording = false;
+let capturedFrames = [];
+let loopHandle;
+
+async function setup() {
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+  );
+  poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+    baseOptions: {
+      modelAssetPath:
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+      delegate: "GPU"
+    },
+    runningMode: "VIDEO",
+    numPoses: 1
+  });
+
+  const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+  video.srcObject = stream;
+  await new Promise((resolve) => (video.onloadedmetadata = resolve));
+  overlay.width = video.videoWidth;
+  overlay.height = video.videoHeight;
+
+  statusEl.textContent = "Ready";
+  startBtn.disabled = false;
+  renderLoop();
+}
+
+function renderLoop() {
+  const drawingUtils = new DrawingUtils(ctx);
+  let lastVideoTime = -1;
+
+  function loop() {
+    if (video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      const result = poseLandmarker.detectForVideo(video, performance.now());
+
+      ctx.save();
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+      if (result.landmarks && result.landmarks.length > 0) {
+        const landmarks = result.landmarks[0];
+        drawingUtils.drawLandmarks(landmarks, { radius: 3 });
+        drawingUtils.drawConnectors(landmarks, PoseLandmarker.POSE_CONNECTIONS);
+
+        if (recording) {
+          capturedFrames.push(
+            landmarks.map((lm) => ({
+              x: lm.x,
+              y: lm.y,
+              z: lm.z ?? 0,
+              visibility: lm.visibility ?? 1
+            }))
+          );
+        }
+      }
+      ctx.restore();
+    }
+    loopHandle = requestAnimationFrame(loop);
+  }
+  loop();
+}
+
+startBtn.addEventListener("click", () => {
+  capturedFrames = [];
+  recording = true;
+  resultEl.className = "result";
+  startBtn.style.display = "none";
+  stopBtn.style.display = "inline-block";
+  statusEl.textContent = "Recording…";
+});
+
+stopBtn.addEventListener("click", async () => {
+  recording = false;
+  stopBtn.style.display = "none";
+  startBtn.style.display = "inline-block";
+  statusEl.textContent = `Checking form (${capturedFrames.length} frames captured)…`;
+
+  try {
+    const response = await fetch(BACKEND_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workout: workoutSelect.value,
+        frames: capturedFrames
+      })
+    });
+    const data = await response.json();
+    showResult(data);
+    statusEl.textContent = "Ready";
+  } catch (err) {
+    statusEl.textContent = "Could not reach the backend - is it running on port 8080?";
+    console.error(err);
+  }
+});
+
+function showResult(data) {
+  resultEl.className = "result " + (data.pass ? "pass" : "fail");
+  verdictEl.textContent = data.pass ? "Good form" : "Needs work";
+  detailEl.textContent = data.message ?? "";
+}
+
+setup().catch((err) => {
+  statusEl.textContent = "Could not start camera or pose model.";
+  console.error(err);
+});
+</script>
+</body>
+</html>

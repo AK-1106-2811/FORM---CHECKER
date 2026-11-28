@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>VBT Bar Path Tracker</title>
+<style>
+  :root {
+    --ink: #e8eaed;
+    --muted: #8a9099;
+    --line: #2a2e33;
+    --good: #35f0a0;
+    --bad: #ff4757;
+    --bg: #0c0d0f;
+    --panel: #16181c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    justify-content: center;
+    padding: 32px 16px;
+  }
+  main { width: 100%; max-width: 820px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 20px; font-size: 13px; }
+  .stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #000;
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  video, canvas {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+  }
+  video { transform: scaleX(-1); }
+  canvas { transform: scaleX(-1); } /* keep overlay aligned with the mirrored video */
+  .panel {
+    margin-top: 16px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .card .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .value { font-size: 20px; font-weight: 600; margin-top: 4px; }
+  .controls { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; align-items: center; }
+  button, input {
+    font-size: 13px;
+    padding: 9px 14px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--ink);
+  }
+  button { cursor: pointer; }
+  button.primary { background: var(--good); color: #06120c; border-color: var(--good); font-weight: 600; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .status { font-size: 12px; color: var(--muted); margin-left: auto; align-self: center; }
+  .calib-hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  input[type="number"] { width: 90px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VBT bar path tracker</h1>
+  <p class="sub">Calibrate once against a known object, then record - the trail turns red if the bar drifts past the horizontal tolerance.</p>
+
+  <div class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </div>
+
+  <div class="panel">
+    <div class="card"><div class="label">Velocity</div><div class="value" id="velocityValue">0.00 m/s</div></div>
+    <div class="card"><div class="label">Phase</div><div class="value" id="phaseValue">-</div></div>
+    <div class="card"><div class="label">Reps</div><div class="value" id="repValue">0</div></div>
+    <div class="card"><div class="label">Sticking point</div><div class="value" id="stickingValue">-</div></div>
+  </div>
+
+  <div class="controls">
+    <button id="calibStep1">1. Click plate top, then bottom</button>
+    <input id="calibMeters" type="number" step="0.01" value="0.45" title="Real-world size of the object you clicked, in meters" />
+    <button id="calibSend" disabled>2. Send calibration</button>
+    <button id="trackBtn" class="primary" disabled>Start tracking</button>
+    <span class="status" id="status">Loading pose model…</span>
+  </div>
+  <div class="calib-hint">Default 0.45 m = a standard 45cm weight plate diameter. Change it if you're calibrating against something else.</div>
+</main>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest";
+
+const video = document.getElementById("video");
+const overlay = document.getElementById("overlay");
+const ctx = overlay.getContext("2d");
+const statusEl = document.getElementById("status");
+const calibStep1 = document.getElementById("calibStep1");
+const calibSend = document.getElementById("calibSend");
+const calibMeters = document.getElementById("calibMeters");
+const trackBtn = document.getElementById("trackBtn");
+const velocityValue = document.getElementById("velocityValue");
+const phaseValue = document.getElementById("phaseValue");
+const repValue = document.getElementById("repValue");
+const stickingValue = document.getElementById("stickingValue");
+
+const BACKEND_HTTP = "http://localhost:8080";
+const BACKEND_WS = "ws://localhost:8080/ws/vbt";
+const HORIZONTAL_TOLERANCE_PIXELS = 40; // tunable: how far the bar can drift sideways before the trail warns red
+const TRAIL_MAX_POINTS = 90;
+
+// One tracking session per page load. In a real product this would come from a login.
+const sessionId = "session-" + Math.random().toString(36).slice(2, 10);
+
+let poseLandmarker;
+let socket;
+let tracking = false;
+let calibrated = false;
+let calibClicks = [];
+let trail = []; // {x, y} in actual video pixel space (post-mirroring accounted for)
+let baselineX = null; // x-position of the bar at the start of the current rep, for deviation checks
+let repCount = 0;
+
+async function setup() {
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+  );
+  poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+    baseOptions: {
+      modelAssetPath:
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+      delegate: "GPU"
+    },
+    runningMode: "VIDEO",
+    numPoses: 1
+  });
+
+  const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+  video.srcObject = stream;
+  await new Promise((resolve) => (video.onloadedmetadata = resolve));
+  overlay.width = video.videoWidth;
+  overlay.height = video.videoHeight;
+
+  statusEl.textContent = "Ready - calibrate before tracking";
+  calibStep1.disabled = false;
+  renderLoop();
+}
+
+// --- Calibration: user clicks two points spanning a known real-world object ---
+calibStep1.addEventListener("click", () => {
+  calibClicks = [];
+  statusEl.textContent = "Click the top, then the bottom, of the reference object on the video";
+  overlay.style.cursor = "crosshair";
+  overlay.addEventListener("click", onCalibClick);
+});
+
+function onCalibClick(evt) {
+  const rect = overlay.getBoundingClientRect();
+  // account for the CSS mirroring so the click maps to the correct real pixel
+  const cssX = evt.clientX - rect.left;
+  const x = overlay.width - (cssX / rect.width) * overlay.width;
+  const y = ((evt.clientY - rect.top) / rect.height) * overlay.height;
+  calibClicks.push({ x, y });
+
+  if (calibClicks.length === 2) {
+    overlay.removeEventListener("click", onCalibClick);
+    overlay.style.cursor = "default";
+    calibSend.disabled = false;
+    statusEl.textContent = "Reference points captured - set the real-world size and send calibration";
+  }
+}
+
+calibSend.addEventListener("click", async () => {
+  if (calibClicks.length !== 2) return;
+  const pixelLength = Math.hypot(
+    calibClicks[1].x - calibClicks[0].x,
+    calibClicks[1].y - calibClicks[0].y
+  );
+  const meters = parseFloat(calibMeters.value);
+  if (!(meters > 0)) {
+    statusEl.textContent = "Enter a valid positive real-world size in meters.";
+    return;
+  }
+
+  try {
+    const response = await fetch(`${BACKEND_HTTP}/api/vbt/calibrate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId,
+        referencePixelLength: pixelLength,
+        referenceRealWorldMeters: meters
+      })
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      statusEl.textContent = "Calibration failed: " + (body.error || response.status);
+      return;
+    }
+    calibrated = true;
+    trackBtn.disabled = false;
+    statusEl.textContent = "Calibrated. Ready to track.";
+  } catch (err) {
+    statusEl.textContent = "Could not reach the backend to calibrate.";
+    console.error(err);
+  }
+});
+
+// --- Live tracking ---
+trackBtn.addEventListener("click", () => {
+  if (!calibrated) return;
+  if (!tracking) {
+    startTracking();
+    trackBtn.textContent = "Stop tracking";
+  } else {
+    stopTracking();
+    trackBtn.textContent = "Start tracking";
+  }
+});
+
+function startTracking() {
+  trail = [];
+  baselineX = null;
+  repCount = 0;
+  repValue.textContent = "0";
+  stickingValue.textContent = "-";
+
+  socket = new WebSocket(BACKEND_WS);
+  socket.onmessage = (evt) => {
+    let msg;
+    try {
+      msg = JSON.parse(evt.data);
+    } catch (e) {
+      console.error("Bad message from server", e);
+      return;
+    }
+    if (msg.type === "velocity") {
+      if (msg.error) {
+        statusEl.textContent = "VBT error: " + msg.errorMessage;
+        return;
+      }
+      velocityValue.textContent = msg.velocityMetersPerSecond.toFixed(2) + " m/s";
+      phaseValue.textContent = msg.phase;
+    } else if (msg.type === "repSummary") {
+      repCount = msg.repNumber;
+      repValue.textContent = String(repCount);
+      stickingValue.textContent = msg.stickingPointVelocityMps != null
+        ? msg.stickingPointVelocityMps.toFixed(2) + " m/s"
+        : "none detected";
+    }
+  };
+  socket.onerror = () => {
+    statusEl.textContent = "WebSocket error - is the backend running?";
+  };
+  socket.onclose = () => {
+    if (tracking) statusEl.textContent = "WebSocket closed unexpectedly.";
+  };
+
+  tracking = true;
+  statusEl.textContent = "Tracking…";
+}
+
+function stopTracking() {
+  tracking = false;
+  if (socket) socket.close();
+  statusEl.textContent = "Stopped.";
+}
+
+// --- Pose loop: draws the skeleton overlay, the neon bar trail, and streams frames ---
+function renderLoop() {
+  let lastVideoTime = -1;
+
+  function loop() {
+    if (video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      const result = poseLandmarker.detectForVideo(video, performance.now());
+
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+      if (result.landmarks && result.landmarks.length > 0) {
+        const lm = result.landmarks[0];
+
+        // Bar proxy: average of both wrists (no physical barbell detector here - this
+        // is the standard approximation used when you don't have a dedicated bar-plate
+        // detector model).
+        const leftWrist = lm[15];
+        const rightWrist = lm[16];
+        const barXNorm = (leftWrist.x + rightWrist.x) / 2;
+        const barYNorm = (leftWrist.y + rightWrist.y) / 2;
+        const barX = barXNorm * overlay.width;
+        const barY = barYNorm * overlay.height;
+
+        // Center of gravity: midpoint of the two hip landmarks (23, 24), as specified.
+        const leftHip = lm[23];
+        const rightHip = lm[24];
+        const cogX = ((leftHip.x + rightHip.x) / 2) * overlay.width;
+        const cogY = ((leftHip.y + rightHip.y) / 2) * overlay.height;
+
+        if (baselineX === null) {
+          baselineX = barX;
+        }
+
+        trail.push({ x: barX, y: barY });
+        if (trail.length > TRAIL_MAX_POINTS) {
+          trail.shift();
+        }
+
+        const deviation = Math.abs(barX - baselineX);
+        const inTolerance = deviation <= HORIZONTAL_TOLERANCE_PIXELS;
+        drawNeonTrail(inTolerance);
+        drawCenterOfGravity(cogX, cogY);
+        drawBaseline();
+
+        if (tracking && socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({
+            sessionId,
+            xPixel: barX,
+            yPixel: barY,
+            timestampMillis: Date.now()
+          }));
+        }
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+  loop();
+}
+
+function drawNeonTrail(inTolerance) {
+  if (trail.length < 2) return;
+  const color = inTolerance ? getComputedStyle(document.documentElement).getPropertyValue("--good").trim()
+                             : getComputedStyle(document.documentElement).getPropertyValue("--bad").trim();
+
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.shadowBlur = 14;
+  ctx.shadowColor = color;
+
+  for (let i = 1; i < trail.length; i++) {
+    const alpha = i / trail.length; // fade older segments
+    ctx.strokeStyle = hexToRgba(color, 0.15 + alpha * 0.85);
+    ctx.lineWidth = 2 + alpha * 2;
+    ctx.beginPath();
+    ctx.moveTo(trail[i - 1].x, trail[i - 1].y);
+    ctx.lineTo(trail[i].x, trail[i].y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawCenterOfGravity(x, y) {
+  ctx.save();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(x, y, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.4)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(x, y, 10, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBaseline() {
+  if (baselineX === null) return;
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,0.25)";
+  ctx.setLineDash([6, 6]);
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(baselineX, 0);
+  ctx.lineTo(baselineX, overlay.height);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function hexToRgba(hex, alpha) {
+  const h = hex.replace("#", "");
+  const r = parseInt(h.substring(0, 2), 16);
+  const g = parseInt(h.substring(2, 4), 16);
+  const b = parseInt(h.substring(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+setup().catch((err) => {
+  statusEl.textContent = "Could not start camera or pose model.";
+  console.error(err);
+});
+</script>
+</body>
+</html>
