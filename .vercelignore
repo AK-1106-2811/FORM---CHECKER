@@ -1,4 +1,6 @@
 .env*
+frontend/node_modules
+frontend/studio/vendor
 .vscode
 backend/target
 backend/src/main/java/com/formchecker/clinical

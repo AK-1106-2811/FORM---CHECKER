@@ -99,7 +99,9 @@ public final class VbtPhysicsUtils {
             if (v == null || Double.isNaN(v)) {
                 continue;
             }
-            if (v < minValue) {
+            Double previous = concentricVelocities.get(i - 1);
+            Double next = concentricVelocities.get(i + 1);
+            if (previous != null && next != null && v < previous && v < next && v < minValue) {
                 minValue = v;
                 minIndex = i;
             }

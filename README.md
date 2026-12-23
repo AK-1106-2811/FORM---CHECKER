@@ -1,105 +1,40 @@
-# Workout form checker - starter project
+# FormChecker
 
-An MVP that records one squat rep through your webcam, extracts the pose (joint
-coordinates) in the browser, and asks a Java backend whether the movement matches a
-reference "correct form" sequence, with a tolerance margin for natural human variation.
+[Training studio](https://formchecker-phi.vercel.app/) · [Bar path](https://formchecker-phi.vercel.app/vbt.html) · [Video validation notes](VALIDATION.md)
 
-## How it works
+FormChecker measures how closely repetitions match your own movement and timing targets. The studio works with a camera or a local video. Select **Try demo set** for a simulated session without granting device access.
 
-1. **Browser** - `frontend/index.html` uses Google's MediaPipe Pose Landmarker
-   (runs entirely client-side, no video ever leaves your machine) to detect 33 body
-   keypoints per frame from your webcam.
-2. You click **Start recording**, do one rep, click **Stop & check form**. The captured
-   landmark frames are sent as JSON to the backend.
-3. **Java backend** (`backend/`):
-   - `PoseMathService` converts raw (x, y) coordinates into joint angles (knee angle,
-     hip angle) - angles are scale/position invariant, so your body size and camera
-     distance don't affect the comparison.
-   - `ReferenceLibrary` holds the pre-computed angle sequence for "correct" form
-     (currently a hand-written placeholder for squats - see "Next steps" below).
-   - `DtwScorer` aligns your sequence to the reference sequence using **Dynamic Time
-     Warping** (handles you moving faster/slower than the reference), then checks each
-     aligned frame against a tolerance (currently ±15°) and returns a pass/fail plus a
-     percentage score.
-4. The browser displays "Good form" or "Needs work" plus which joint deviated most.
+## How to record a set
 
-## Running it
+1. Select a squat, split squat, hip hinge, push-up, biceps curl or shoulder press. Choose your rep count, target angle and seconds per repetition. The suggested targets illustrate the controls. They are not recommendations for an individual.
+2. Use a fixed side view in good light with only one person in frame. Keep the working joints visible. For split squats, put the working leg toward the camera. In Settings, choose a camera and a working side or let the tracker select the clearer side.
+3. Hold the starting position for a second and complete a full return for each rep. Live tracking ends at the rep goal or after five minutes. For a clip, use a seekable, browser-supported video up to five minutes. Analysis stops after 50 reps. Processing can take longer than playback.
+4. Select a rep in the breakdown. Scrub the replay, compare another rep at the same phase, or make that rep your next target. Clips can show original frames beneath the overlay during review. Save the numbers in this browser or export CSV. Leaving review releases the replay.
+5. For bar tracking, choose a known length in the plane of the lift. Select its ends, then choose a high-contrast marker on the bar. Wrist midpoint mode estimates the path when a marker is unavailable. Loss of tracking requires recalibration. A rise is counted after at least 5 cm and three upward samples, followed by a reversal or a 300 ms pause. Export the trace before starting another set.
 
-**Backend** (needs JDK 25+ and Maven installed):
-```
-cd backend
+## Measurement and privacy
+
+The browser runs [MediaPipe Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js) in a worker when supported. The studio uses aspect-correct 2D angles, time-based smoothing, a locked working side and separate start and return thresholds. Gaps longer than 480 ms reset a partial repetition. A target hit requires both range and time. Consistency is 100 times one minus the coefficient of variation of rep duration, bounded to 0–100. It does not rate movement safety.
+
+The studio processes camera and file frames locally. It holds pose samples in memory for replay. Saving a set writes measurements to local storage on this browser profile. History is visible to anyone using that profile. Voice cues use the device's speech service. The bar tool sends calibration and selected point coordinates over a same-origin WebSocket to Spring Boot. Camera footage and clips are never uploaded. The initial example uses an AI-generated photo with precomputed pose points. Simulated demos use the same rep detector as camera sessions.
+
+The legacy Java squat comparison endpoint remains for compatibility. Its handwritten reference is separate from the studio. The public container excludes the clinical module, database and patient dashboard. Keep the unauthenticated clinical prototype local with synthetic data.
+
+## Run and test
+
+Use Node 24, JDK 25 and Maven 3.9. Run these commands from the repository root.
+
+```sh
+cd frontend
+npm ci --ignore-scripts
+npm run assets
+npm test
+cd ../backend
 mvn spring-boot:run
 ```
-This starts the API on `http://localhost:8080`.
 
-**Frontend**: open [Form Checker](http://localhost:8080/) or the
-[bar path tracker](http://localhost:8080/vbt.html) in a browser. Maven packages
-both pages in Spring Boot. Use the server URL so the API and WebSocket share
-the same origin. After editing the HTML, restart the Maven command.
+Open [localhost](http://localhost:8080). Maven copies the static assets during the build. On another device, use HTTPS for camera access. A clean build requires registry access and a model download. The model digest is checked during the build. Bundled software notices and font licenses are copied into the vendor directory.
 
-The first pose-detection run downloads a small ML model from Google's CDN, so you'll
-need an internet connection the first time.
+## Production
 
-## Public deployment
-
-[Form Checker](https://formchecker-phi.vercel.app/) runs on Vercel with the
-repository root as the project directory. The root `vercel.json` selects the
-container runtime. The Dockerfile packages the two pages, `POST /api/check-form`,
-the VBT endpoints and `/ws/vbt` in one Java 25 application. Keep the Vercel
-build and output overrides unset. The container defaults to port 80.
-
-The public image omits the local clinical module, dashboard and database.
-The patient and report APIs have no authentication. Keep those features local
-with synthetic data until access control and appropriate storage are in place.
-Camera video stays in the browser. Scoring sends pose coordinates and tracking
-sends wrist positions to the server. The reference squat is a demo sequence.
-
-## Project structure
-
-```
-backend/
-  src/main/java/com/formchecker/
-    FormCheckerApplication.java      entry point
-    model/                           data shapes (Landmark, AngleFrame, request/response)
-    service/
-      PoseMathService.java           coordinates -> joint angles
-      DtwScorer.java                 the comparison algorithm
-      ReferenceLibrary.java          loads "correct form" reference data
-    controller/
-      FormCheckController.java       POST /api/check-form
-  src/main/resources/
-    reference/squat_reference.json   placeholder reference angle sequence
-frontend/
-  index.html                         webcam capture + pose extraction + results UI
-```
-
-## Known limitations (this is an MVP, not the finished product)
-
-- **The reference sequence is fabricated**, not extracted from a real video. Next real
-  step: build a small offline tool that runs a demonstration video through the same
-  pose-extraction + angle pipeline and saves the output as JSON - then swap it in for
-  `squat_reference.json`.
-- **Only one exercise** (squat) and two joints (knee, hip) are tracked. Adding a new
-  exercise means adding new angle calculations to `PoseMathService` and a new reference
-  JSON file - the DTW scorer doesn't need to change.
-- **Camera angle assumption**: the reference and the user should be filmed from a
-  similar angle (e.g. both side-on). Comparing a front-view user against a side-view
-  reference will look wrong even with perfect form - this is a good thing to flag to
-  the user in the UI later.
-- **No accounts, no history, no video storage** - it's a single-session tool right now.
-
-## Suggested next steps, roughly in order
-
-1. Get this running and do a few real reps in front of your webcam - watch the
-   `scorePercentage` values in the browser console/network tab and tune the tolerance
-   degrees in `ReferenceLibrary` until "obviously fine" reps pass and "obviously bad"
-   reps fail.
-2. Build the offline reference-video processor (can reuse `PoseMathService` almost as-is
-   if you extract frames from a video file with a Java video library, or do this piece
-   in Python with OpenCV + MediaPipe and just export the same JSON shape).
-3. Add a second exercise end to end (e.g. a bicep curl tracking elbow angle) to prove out
-   the "add a new exercise" workflow.
-4. Store results per user (a real database instead of nothing) so there's a history to
-   build the "how to improve your form" page against - `worstJoint` and
-   `worstJointAvgDeviationDegrees` in `ScoreResult` already give you the raw material
-   for that page.
+Vercel builds the root Dockerfile on the container preset using the main branch of form_checker. Leave build and output overrides unset. The asset stage installs locked dependencies, downloads the model and runs the motion tests. The Maven stage packages the frontend and the public backend in one Java service. The default container port is 80. The FORM---CHECKER repository is a separate mirror and does not automatically receive future commits.

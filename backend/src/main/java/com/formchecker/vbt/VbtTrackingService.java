@@ -33,13 +33,16 @@ public class VbtTrackingService {
         if (sessionId == null || sessionId.isBlank()) {
             throw new IllegalArgumentException("sessionId must not be blank");
         }
-        if (referenceRealWorldMeters <= 0 || Double.isNaN(referenceRealWorldMeters)) {
+        if (referenceRealWorldMeters <= 0 || !Double.isFinite(referenceRealWorldMeters)) {
             throw new IllegalArgumentException("referenceRealWorldMeters must be a positive number");
         }
-        if (referencePixelLength <= 0 || Double.isNaN(referencePixelLength)) {
+        if (referencePixelLength <= 0 || !Double.isFinite(referencePixelLength)) {
             throw new IllegalArgumentException("referencePixelLength must be a positive number");
         }
         double pixelsPerMeter = referencePixelLength / referenceRealWorldMeters;
+        if (!Double.isFinite(pixelsPerMeter) || pixelsPerMeter < 1 || pixelsPerMeter > 1_000_000) {
+            throw new IllegalArgumentException("Scale is outside the supported range.");
+        }
         SessionState state = sessions.computeIfAbsent(sessionId, id -> new SessionState());
         synchronized (state) {
             state.pixelsPerMeter = pixelsPerMeter;
@@ -103,18 +106,35 @@ public class VbtTrackingService {
             double velocity = VbtPhysicsUtils.computeVelocityMetersPerSecond(
                     deltaYPixels, deltaTimeMillis, state.pixelsPerMeter);
 
+            if (deltaTimeMillis > VbtPhysicsUtils.MAX_VALID_DELTA_T_MILLIS) {
+                state.lastSample = sample;
+                state.currentPhase = VelocityResult.Phase.IDLE;
+                state.clearRise();
+                return VbtProcessingOutcome.of(VelocityResult.error(sample.getSessionId(), "Video interrupted."));
+            }
             VelocityResult.Phase newPhase = classifyPhase(velocity, state.currentPhase);
+            if (Math.abs(velocity) < .04) {
+                state.quietMillis += deltaTimeMillis;
+                if (state.quietMillis >= 300) newPhase = VelocityResult.Phase.IDLE;
+                else newPhase = state.currentPhase;
+            } else {
+                state.quietMillis = 0;
+            }
 
             RepSummary completedRep = null;
             if (newPhase == VelocityResult.Phase.CONCENTRIC) {
-                state.currentConcentricVelocities.add(velocity);
-                state.currentConcentricTimestamps.add(sample.getTimestampMillis());
+                if (velocity >= .04 && state.currentConcentricVelocities.size() < 2000) {
+                    state.riseMeters += velocity * deltaTimeMillis / 1000.0;
+                    state.currentConcentricVelocities.add(velocity);
+                    state.currentConcentricTimestamps.add(sample.getTimestampMillis());
+                }
             } else if (state.currentPhase == VelocityResult.Phase.CONCENTRIC
                     && !state.currentConcentricVelocities.isEmpty()) {
                 // the concentric phase that was in progress just ended -> a rep completed
-                completedRep = buildRepSummary(state, sample.getSessionId());
-                state.currentConcentricVelocities.clear();
-                state.currentConcentricTimestamps.clear();
+                if (state.riseMeters >= .05 && state.currentConcentricVelocities.size() >= 3) {
+                    completedRep = buildRepSummary(state, sample.getSessionId());
+                }
+                state.clearRise();
             }
 
             state.currentPhase = newPhase;
@@ -190,6 +210,13 @@ public class VbtTrackingService {
      *  instance itself (see usage above) since multiple frames for the same session
      *  could theoretically arrive on different threads. */
     private static final class SessionState {
+        long quietMillis;
+        double riseMeters;
+        void clearRise() {
+            currentConcentricVelocities.clear();
+            currentConcentricTimestamps.clear();
+            riseMeters = 0;
+        }
         volatile double pixelsPerMeter = -1;
         FrameSample lastSample;
         VelocityResult.Phase currentPhase = VelocityResult.Phase.IDLE;

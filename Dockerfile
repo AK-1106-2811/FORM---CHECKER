@@ -1,3 +1,11 @@
+FROM node:24-bookworm-slim AS assets
+WORKDIR /ui
+COPY frontend/package*.json frontend/assets.mjs ./
+RUN npm ci --ignore-scripts --no-audit --no-fund && node assets.mjs
+COPY frontend/motion.test.js ./
+COPY frontend/studio/motion.js frontend/studio/demo.js frontend/studio/marker.js studio/
+RUN npm test
+
 FROM maven:3.9-eclipse-temurin-25 AS build
 WORKDIR /app
 COPY backend/pom.xml backend/pom.xml
@@ -11,6 +19,8 @@ COPY backend/src/main/java/com/formchecker/model model
 COPY backend/src/main/java/com/formchecker/vbt vbt
 WORKDIR /app
 COPY frontend/index.html frontend/vbt.html frontend/
+COPY frontend/studio frontend/studio
+COPY --from=assets /ui/studio/vendor frontend/studio/vendor
 RUN mvn -B -ntp -f backend/pom.xml package
 
 FROM eclipse-temurin:25-jre

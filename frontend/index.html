@@ -1,240 +1,103 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Form Checker</title>
-<style>
-  :root {
-    --ink: #1b1d1f;
-    --muted: #6b7077;
-    --line: #dfe2e6;
-    --accent: #1d6f5c;
-    --accent-soft: #e6f2ef;
-    --bad: #a13d2d;
-    --bad-soft: #fbecea;
-    --bg: #fafafa;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    display: flex;
-    justify-content: center;
-    padding: 40px 20px;
-  }
-  main { width: 100%; max-width: 760px; }
-  h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
-  p.sub { color: var(--muted); margin: 0 0 28px; font-size: 14px; }
-  .stage {
-    position: relative;
-    width: 100%;
-    aspect-ratio: 4 / 3;
-    background: #111;
-    border-radius: 12px;
-    overflow: hidden;
-  }
-  video, canvas {
-    position: absolute;
-    top: 0; left: 0;
-    width: 100%; height: 100%;
-    object-fit: cover;
-    transform: scaleX(-1); /* mirror, feels natural for a webcam */
-  }
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 16px;
-    flex-wrap: wrap;
-  }
-  select, button {
-    font-size: 14px;
-    padding: 10px 16px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: white;
-    cursor: pointer;
-  }
-  button.primary { background: var(--ink); color: white; border-color: var(--ink); }
-  button.primary:disabled { opacity: 0.4; cursor: not-allowed; }
-  button.stop { background: var(--bad); color: white; border-color: var(--bad); }
-  .status { font-size: 13px; color: var(--muted); margin-left: auto; }
-  .result {
-    margin-top: 20px;
-    padding: 18px 20px;
-    border-radius: 10px;
-    border: 1px solid var(--line);
-    display: none;
-  }
-  .result.pass { display: block; background: var(--accent-soft); border-color: var(--accent); }
-  .result.fail { display: block; background: var(--bad-soft); border-color: var(--bad); }
-  .result .verdict { font-size: 17px; font-weight: 600; margin: 0 0 6px; }
-  .result.pass .verdict { color: var(--accent); }
-  .result.fail .verdict { color: var(--bad); }
-  .result .detail { font-size: 14px; color: var(--ink); margin: 0; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Workout form checker</h1>
-  <p class="sub">Record one squat to compare it with a sample movement. Video stays on your device. The server receives pose coordinates for scoring. <a href="/vbt.html">Bar path tracker</a></p>
-
-  <div class="stage">
-    <video id="video" autoplay playsinline muted></video>
-    <canvas id="overlay"></canvas>
-  </div>
-
-  <div class="controls">
-    <select id="workout">
-      <option value="squat">Squat</option>
-    </select>
-    <button id="startBtn" class="primary" disabled>Start recording</button>
-    <button id="stopBtn" class="stop" style="display:none">Stop &amp; check form</button>
-    <span class="status" id="status">Loading pose model…</span>
-  </div>
-
-  <div class="result" id="result">
-    <p class="verdict" id="verdict"></p>
-    <p class="detail" id="detail"></p>
-  </div>
-</main>
-
-<script type="module">
-import { PoseLandmarker, FilesetResolver, DrawingUtils } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
-
-const video = document.getElementById("video");
-const overlay = document.getElementById("overlay");
-const ctx = overlay.getContext("2d");
-const startBtn = document.getElementById("startBtn");
-const stopBtn = document.getElementById("stopBtn");
-const statusEl = document.getElementById("status");
-const workoutSelect = document.getElementById("workout");
-const resultEl = document.getElementById("result");
-const verdictEl = document.getElementById("verdict");
-const detailEl = document.getElementById("detail");
-
-const BACKEND_URL = "/api/check-form";
-
-let poseLandmarker;
-let recording = false;
-let capturedFrames = [];
-let loopHandle;
-
-async function setup() {
-  const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm"
-  );
-  poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
-    baseOptions: {
-      modelAssetPath:
-        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
-      delegate: "GPU"
-    },
-    runningMode: "VIDEO",
-    numPoses: 1
-  });
-
-  const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-  video.srcObject = stream;
-  await new Promise((resolve) => (video.onloadedmetadata = resolve));
-  overlay.width = video.videoWidth;
-  overlay.height = video.videoHeight;
-
-  statusEl.textContent = "Ready";
-  startBtn.disabled = false;
-  renderLoop();
-}
-
-function renderLoop() {
-  const drawingUtils = new DrawingUtils(ctx);
-  let lastVideoTime = -1;
-
-  function loop() {
-    if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-      lastVideoTime = video.currentTime;
-      const result = poseLandmarker.detectForVideo(video, performance.now());
-
-      ctx.save();
-      ctx.clearRect(0, 0, overlay.width, overlay.height);
-
-      if (result.landmarks && result.landmarks.length > 0) {
-        const landmarks = result.landmarks[0];
-        drawingUtils.drawLandmarks(landmarks, { radius: 3 });
-        drawingUtils.drawConnectors(landmarks, PoseLandmarker.POSE_CONNECTIONS);
-
-        if (recording) {
-          capturedFrames.push(
-            landmarks.map((lm) => ({
-              x: lm.x,
-              y: lm.y,
-              visibility: lm.visibility ?? 1
-            }))
-          );
-          if (capturedFrames.length >= 900) stopBtn.click();
-        }
-      }
-      ctx.restore();
-    }
-    loopHandle = requestAnimationFrame(loop);
-  }
-  loop();
-}
-
-startBtn.addEventListener("click", () => {
-  capturedFrames = [];
-  recording = true;
-  resultEl.className = "result";
-  startBtn.style.display = "none";
-  stopBtn.style.display = "inline-block";
-  statusEl.textContent = "Recording…";
-});
-
-stopBtn.addEventListener("click", async () => {
-  recording = false;
-  stopBtn.style.display = "none";
-  startBtn.style.display = "inline-block";
-  if (!capturedFrames.length) {
-    statusEl.textContent = "No pose detected. Step back until your full body is visible and retry.";
-    return;
-  }
-  startBtn.disabled = true;
-  statusEl.textContent = `Checking form (${capturedFrames.length} frames captured)…`;
-
-  try {
-    const response = await fetch(BACKEND_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        workout: workoutSelect.value,
-        frames: capturedFrames
-      })
-    });
-    if (!response.ok) throw new Error("Scoring failed with HTTP " + response.status);
-    const data = await response.json();
-    showResult(data);
-    statusEl.textContent = "Ready";
-  } catch (err) {
-    statusEl.textContent = "Could not score this rep. Please try again.";
-    console.error(err);
-  } finally {
-    startBtn.disabled = false;
-    capturedFrames = [];
-  }
-});
-
-function showResult(data) {
-  resultEl.className = "result " + (data.pass ? "pass" : "fail");
-  verdictEl.textContent = data.pass ? "Good form" : "Needs work";
-  detailEl.textContent = data.message ?? "";
-}
-
-setup().catch((err) => {
-  statusEl.textContent = "Could not start camera or pose model.";
-  console.error(err);
-});
-</script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Training studio · FormChecker</title>
+    <meta name="theme-color" content="#0c0e10" />
+    <link rel="icon" href="/studio/mark.svg" />
+    <link rel="stylesheet" href="/studio/style.css" />
+  </head>
+  <body>
+    <header id="header"></header>
+    <main>
+      <section id="studio">
+        <div class="headline">
+          <h1>Training studio</h1>
+          <button class="plain" id="guide"><i data-i="circle-help"></i>Setup guide</button>
+        </div>
+        <div class="workspace">
+          <div class="stage" id="stage">
+            <img src="/studio/athlete.png" id="photo" alt="Example side view of a bodyweight squat" />
+            <video id="video" hidden playsinline muted></video>
+            <canvas id="overlay" aria-label="Joint tracking overlay"></canvas>
+            <div class="stagebar">
+              <span class="badge" id="status">Example pose</span>
+              <div class="flex">
+                <button
+                  id="layers"
+                  class="glass"
+                  title="Toggle skeleton"
+                  aria-label="Toggle skeleton"
+                  aria-pressed="true"
+                >
+                  <i data-i="person-standing"></i></button
+                ><button class="glass" id="expand" title="Full screen" aria-label="Full screen">
+                  <i data-i="maximize"></i>
+                </button>
+              </div>
+            </div>
+            <div class="bottom">
+              <button class="glass" id="demo"><i data-i="circle-play"></i>Try demo set</button
+              ><span id="view"><i data-i="scan-line"></i>Side view</span
+              ><strong id="cue" hidden></strong
+              ><button class="glass" id="endFull" hidden>Finish</button>
+            </div>
+            <progress id="progress" hidden value="0" max="1"></progress>
+          </div>
+          <aside class="panel setup" id="setup">
+            <h2><i data-i="sliders-horizontal"></i>Set configuration</h2>
+            <label class="field"
+              >Exercise<span class="select"
+                ><i data-i="dumbbell"></i
+                ><select id="exercise"></select
+                ><i data-i="chevron-down"></i></span
+            ></label>
+            <div id="goals"></div>
+            <div class="line">
+              <label for="voice"><i data-i="volume-2"></i>Voice cues</label
+              ><input type="checkbox" role="switch" id="voice" />
+            </div>
+            <div class="actions">
+              <button id="start" class="primary"><i data-i="video"></i>Start camera</button>
+              <button id="upload"><i data-i="upload"></i>Analyze video</button>
+            </div>
+            <input type="file" id="file" hidden accept="video/*" />
+          </aside>
+          <aside class="panel setup" id="live" hidden>
+            <h2 id="liveTitle"></h2>
+            <div>
+              <span class="dim">Completed reps</span>
+              <div id="big" class="big"></div>
+              <progress id="goal" value="0"></progress>
+            </div>
+            <div class="line">Phase <b id="phase"></b></div>
+            <div class="line">Joint visibility <b id="signal"></b></div>
+            <p id="message" role="status"></p>
+            <div class="actions">
+              <button class="primary" id="end">Finish set</button><button id="pause">Pause</button>
+            </div>
+          </aside>
+        </div>
+        <div class="notice" id="error" role="alert" hidden></div>
+        <div class="between sectiontitle">
+          <h2>Session metrics</h2>
+          <span class="dim flex" id="private"
+            ><i data-i="shield-check"></i>Video stays on this device</span
+          >
+        </div>
+        <div class="metrics" id="metrics"></div>
+      </section>
+      <section id="review" hidden></section>
+      <section id="history" hidden></section>
+    </main>
+    <dialog id="modal">
+      <div class="between">
+        <h2 id="dialogTitle"></h2>
+        <button id="close" aria-label="Close" class="icon"><i data-i="x"></i></button>
+      </div>
+      <div id="content"></div>
+    </dialog>
+    <script type="module" src="/studio/app.js"></script>
+  </body>
 </html>
