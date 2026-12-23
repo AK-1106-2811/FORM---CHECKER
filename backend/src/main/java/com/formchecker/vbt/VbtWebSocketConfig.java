@@ -17,8 +17,6 @@ public class VbtWebSocketConfig implements WebSocketConfigurer {
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        // setAllowedOrigins("*") is fine for local development against a static HTML
-        // file served from a different origin; restrict this before deploying.
-        registry.addHandler(vbtWebSocketHandler, "/ws/vbt").setAllowedOrigins("*");
+        registry.addHandler(vbtWebSocketHandler, "/ws/vbt");
     }
 }

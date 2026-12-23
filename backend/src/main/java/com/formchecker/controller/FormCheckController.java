@@ -6,7 +6,6 @@ import com.formchecker.model.ScoreResult;
 import com.formchecker.service.DtwScorer;
 import com.formchecker.service.PoseMathService;
 import com.formchecker.service.ReferenceLibrary;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -14,9 +13,6 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 @RestController
-// CrossOrigin is wide open here purely for local development (the frontend is a plain
-// static HTML file opened separately from the backend). Lock this down before deploying.
-@CrossOrigin(origins = "*")
 public class FormCheckController {
 
     private final PoseMathService poseMathService;
@@ -40,6 +36,10 @@ public class FormCheckController {
             return new ScoreResult(false, 0, null, 0, "No pose frames were received.");
         }
 
+        if (request.getFrames().size() > 900 || request.getFrames().stream()
+                .anyMatch(frame -> frame == null || frame.size() != 33 || frame.contains(null))) {
+            return new ScoreResult(false, 0, null, 0, "Expected up to 900 frames with 33 pose points each.");
+        }
         List<AngleFrame> userSequence = poseMathService.computeSequence(request.getFrames());
         List<AngleFrame> referenceSequence = referenceLibrary.getSequence(request.getWorkout());
 

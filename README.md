@@ -32,11 +32,27 @@ mvn spring-boot:run
 ```
 This starts the API on `http://localhost:8080`.
 
-**Frontend**: just open `frontend/index.html` directly in a browser (Chrome recommended
-for webcam + WebAssembly support). No build step needed for the MVP.
+**Frontend**: open [Form Checker](http://localhost:8080/) or the
+[bar path tracker](http://localhost:8080/vbt.html) in a browser. Maven packages
+both pages in Spring Boot. Use the server URL so the API and WebSocket share
+the same origin. After editing the HTML, restart the Maven command.
 
 The first pose-detection run downloads a small ML model from Google's CDN, so you'll
 need an internet connection the first time.
+
+## Public deployment
+
+[Form Checker](https://formchecker-phi.vercel.app/) runs on Vercel with the
+repository root as the project directory. The root `vercel.json` selects the
+container runtime. The Dockerfile packages the two pages, `POST /api/check-form`,
+the VBT endpoints and `/ws/vbt` in one Java 25 application. Keep the Vercel
+build and output overrides unset. The container defaults to port 80.
+
+The public image omits the local clinical module, dashboard and database.
+The patient and report APIs have no authentication. Keep those features local
+with synthetic data until access control and appropriate storage are in place.
+Camera video stays in the browser. Scoring sends pose coordinates and tracking
+sends wrist positions to the server. The reference squat is a demo sequence.
 
 ## Project structure
 

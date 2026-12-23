@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Form Checker</title>
 <style>
   :root {
@@ -79,7 +80,7 @@
 <body>
 <main>
   <h1>Workout form checker</h1>
-  <p class="sub">Record one rep, and it's compared against a reference angle sequence for that movement.</p>
+  <p class="sub">Record one squat to compare it with a sample movement. Video stays on your device. The server receives pose coordinates for scoring. <a href="/vbt.html">Bar path tracker</a></p>
 
   <div class="stage">
     <video id="video" autoplay playsinline muted></video>
@@ -102,7 +103,7 @@
 </main>
 
 <script type="module">
-import { PoseLandmarker, FilesetResolver, DrawingUtils } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest";
+import { PoseLandmarker, FilesetResolver, DrawingUtils } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
 
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
@@ -115,8 +116,7 @@ const resultEl = document.getElementById("result");
 const verdictEl = document.getElementById("verdict");
 const detailEl = document.getElementById("detail");
 
-// Change this if your backend runs somewhere other than localhost:8080
-const BACKEND_URL = "http://localhost:8080/api/check-form";
+const BACKEND_URL = "/api/check-form";
 
 let poseLandmarker;
 let recording = false;
@@ -125,7 +125,7 @@ let loopHandle;
 
 async function setup() {
   const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm"
   );
   poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
     baseOptions: {
@@ -153,7 +153,7 @@ function renderLoop() {
   let lastVideoTime = -1;
 
   function loop() {
-    if (video.currentTime !== lastVideoTime) {
+    if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
       lastVideoTime = video.currentTime;
       const result = poseLandmarker.detectForVideo(video, performance.now());
 
@@ -170,10 +170,10 @@ function renderLoop() {
             landmarks.map((lm) => ({
               x: lm.x,
               y: lm.y,
-              z: lm.z ?? 0,
               visibility: lm.visibility ?? 1
             }))
           );
+          if (capturedFrames.length >= 900) stopBtn.click();
         }
       }
       ctx.restore();
@@ -196,6 +196,11 @@ stopBtn.addEventListener("click", async () => {
   recording = false;
   stopBtn.style.display = "none";
   startBtn.style.display = "inline-block";
+  if (!capturedFrames.length) {
+    statusEl.textContent = "No pose detected. Step back until your full body is visible and retry.";
+    return;
+  }
+  startBtn.disabled = true;
   statusEl.textContent = `Checking form (${capturedFrames.length} frames captured)…`;
 
   try {
@@ -207,12 +212,16 @@ stopBtn.addEventListener("click", async () => {
         frames: capturedFrames
       })
     });
+    if (!response.ok) throw new Error("Scoring failed with HTTP " + response.status);
     const data = await response.json();
     showResult(data);
     statusEl.textContent = "Ready";
   } catch (err) {
-    statusEl.textContent = "Could not reach the backend - is it running on port 8080?";
+    statusEl.textContent = "Could not score this rep. Please try again.";
     console.error(err);
+  } finally {
+    startBtn.disabled = false;
+    capturedFrames = [];
   }
 });
 

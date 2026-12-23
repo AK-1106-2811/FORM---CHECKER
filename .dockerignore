@@ -1,0 +1,8 @@
+.git
+.env*
+.vercel
+.vscode
+backend/target
+backend/src/main/java/com/formchecker/clinical
+frontend/clinician-dashboard.html
+frontend/index (2).html

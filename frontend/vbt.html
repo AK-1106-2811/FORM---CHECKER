@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>VBT Bar Path Tracker</title>
 <style>
   :root {
@@ -101,7 +102,7 @@
 </main>
 
 <script type="module">
-import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest";
+import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
 
 const video = document.getElementById("video");
 const overlay = document.getElementById("overlay");
@@ -116,13 +117,14 @@ const phaseValue = document.getElementById("phaseValue");
 const repValue = document.getElementById("repValue");
 const stickingValue = document.getElementById("stickingValue");
 
-const BACKEND_HTTP = "http://localhost:8080";
-const BACKEND_WS = "ws://localhost:8080/ws/vbt";
+const BACKEND_WS = new URL("/ws/vbt", location.href);
+BACKEND_WS.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+let calibration;
 const HORIZONTAL_TOLERANCE_PIXELS = 40; // tunable: how far the bar can drift sideways before the trail warns red
 const TRAIL_MAX_POINTS = 90;
 
 // One tracking session per page load. In a real product this would come from a login.
-const sessionId = "session-" + Math.random().toString(36).slice(2, 10);
+const sessionId = crypto.randomUUID();
 
 let poseLandmarker;
 let socket;
@@ -135,7 +137,7 @@ let repCount = 0;
 
 async function setup() {
   const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm"
   );
   poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
     baseOptions: {
@@ -195,7 +197,7 @@ calibSend.addEventListener("click", async () => {
   }
 
   try {
-    const response = await fetch(`${BACKEND_HTTP}/api/vbt/calibrate`, {
+    const response = await fetch("/api/vbt/calibrate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -209,6 +211,7 @@ calibSend.addEventListener("click", async () => {
       statusEl.textContent = "Calibration failed: " + (body.error || response.status);
       return;
     }
+    calibration = { referencePixelLength: pixelLength, referenceRealWorldMeters: meters };
     calibrated = true;
     trackBtn.disabled = false;
     statusEl.textContent = "Calibrated. Ready to track.";
@@ -238,6 +241,7 @@ function startTracking() {
   stickingValue.textContent = "-";
 
   socket = new WebSocket(BACKEND_WS);
+  socket.onopen = (event) => event.target.send(JSON.stringify(calibration));
   socket.onmessage = (evt) => {
     let msg;
     try {
@@ -264,8 +268,11 @@ function startTracking() {
   socket.onerror = () => {
     statusEl.textContent = "WebSocket error - is the backend running?";
   };
-  socket.onclose = () => {
-    if (tracking) statusEl.textContent = "WebSocket closed unexpectedly.";
+  socket.onclose = (event) => {
+    if (socket !== event.target || !tracking) return;
+    tracking = false;
+    trackBtn.textContent = "Start tracking";
+    statusEl.textContent = "Connection closed. Start tracking again to reconnect.";
   };
 
   tracking = true;
@@ -283,7 +290,7 @@ function renderLoop() {
   let lastVideoTime = -1;
 
   function loop() {
-    if (video.currentTime !== lastVideoTime) {
+    if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
       lastVideoTime = video.currentTime;
       const result = poseLandmarker.detectForVideo(video, performance.now());
 

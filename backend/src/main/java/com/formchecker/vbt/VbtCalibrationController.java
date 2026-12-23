@@ -8,7 +8,6 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/vbt")
-@CrossOrigin(origins = "*")
 public class VbtCalibrationController {
 
     private final VbtTrackingService trackingService;

@@ -1,5 +1,8 @@
 package com.formchecker.vbt;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 /**
  * One incoming (x, y, t) sample from the browser for a tracked point (bar or hand).
  * Deserialized straight from the WebSocket JSON message.
@@ -30,6 +33,8 @@ public class FrameSample {
         this.sessionId = sessionId;
     }
 
+    @JsonProperty("xPixel")
+    @JsonAlias("xpixel")
     public double getXPixel() {
         return xPixel;
     }
@@ -38,6 +43,8 @@ public class FrameSample {
         this.xPixel = xPixel;
     }
 
+    @JsonProperty("yPixel")
+    @JsonAlias("ypixel")
     public double getYPixel() {
         return yPixel;
     }

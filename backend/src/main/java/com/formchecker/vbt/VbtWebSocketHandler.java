@@ -33,10 +33,21 @@ public class VbtWebSocketHandler extends TextWebSocketHandler {
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
         FrameSample sample;
         try {
-            sample = objectMapper.readValue(message.getPayload(), FrameSample.class);
-        } catch (IOException e) {
-            log.warn("Malformed VBT frame payload on session {}: {}", session.getId(), e.getMessage());
-            sendSafely(session, VelocityResult.error(null, "Malformed JSON payload: " + e.getMessage()));
+            var payload = objectMapper.readTree(message.getPayload());
+            // The calibration POST and socket can land on different instances.
+            if (payload.has("referencePixelLength")) {
+                var calibration = objectMapper.treeToValue(payload, CalibrationRequest.class);
+                trackingService.resetSession(session.getId());
+                trackingService.calibrate(session.getId(), calibration.getReferencePixelLength(),
+                        calibration.getReferenceRealWorldMeters());
+                session.getAttributes().put("calibrated", true);
+                return;
+            }
+            sample = objectMapper.treeToValue(payload, FrameSample.class);
+            if (sample == null) throw new IllegalArgumentException();
+            if (session.getAttributes().containsKey("calibrated")) sample.setSessionId(session.getId());
+        } catch (IOException | IllegalArgumentException e) {
+            sendSafely(session, VelocityResult.error(null, "Invalid tracking data."));
             return;
         }
 
@@ -62,6 +73,7 @@ public class VbtWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        trackingService.resetSession(session.getId());
         log.info("VBT WebSocket connection closed: {} ({})", session.getId(), status);
     }
 
