@@ -2,6 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "container",
   "redirects": [
+    { "source": "/frontend/", "destination": "/", "permanent": false },
     { "source": "/frontend", "destination": "/", "permanent": false },
     { "source": "/frontend/index.html", "destination": "/", "permanent": false },
     { "source": "/frontend/vbt.html", "destination": "/vbt.html", "permanent": false }
