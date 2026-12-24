@@ -37,10 +37,16 @@ export function pose(key, value) {
     limb(25, 27, 0.21, -90 + dir);
     limb(23, 25, 0.21, -90 + dir - (squat ? bend : hinge ? 27 : 5));
     limb(11, 23, 0.27, -90 + (squat ? bend * 0.36 : hinge ? bend - 15 : 0));
-    const elbow = key === "press" ? 172 - value * 0.87 : squat ? 0 : 85;
+    const elbow = key === "press" ? 12 - value * 0.6 : squat ? 0 : 85;
     limb(13, 11, 0.145, elbow);
     limb(15, 13, 0.145, elbow - (["press", "curl"].includes(key) ? bend : 5));
   }
+  if (key === "press")
+    for (const point of p)
+      if (point) {
+        point.x = 0.48 + 0.8 * (point.x - 0.48);
+        point.y = 1 + 0.8 * (point.y - 1);
+      }
   return p;
 }
 export function demo(cfg) {

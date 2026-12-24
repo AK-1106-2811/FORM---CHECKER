@@ -966,3 +966,132 @@ tr.pick {
     font-size: 14px;
   }
 }
+
+.technique {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: 1.7fr 1fr;
+  gap: 24px;
+  align-items: start;
+}
+.technique h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+.technique h2 .ic,
+.evidence {
+  color: var(--lime);
+}
+.evidence {
+  font-size: 13px;
+  font-weight: 600;
+}
+.technique details {
+  margin-top: 10px;
+  font-size: 13px;
+}
+.technique summary {
+  cursor: pointer;
+  color: var(--blue);
+  width: fit-content;
+}
+.technique details p {
+  margin-top: 8px;
+}
+.trackingSummary {
+  display: grid;
+  gap: 10px;
+  background: var(--in);
+  padding: 16px 18px;
+  border-radius: 12px;
+  margin: 12px 0;
+}
+.technique .trackingSummary {
+  margin: 0;
+}
+.trackingSummary progress {
+  width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.trackingSummary p {
+  font-size: 13px;
+}
+#repForm {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-top: 12px;
+}
+.note {
+  margin-top: 7px;
+}
+.jump,
+.markers button {
+  display: inline-flex;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: #ffc06914;
+  color: var(--gold);
+  border: 1px solid #ffc06940;
+}
+.jump {
+  margin-left: 8px;
+  white-space: nowrap;
+}
+.jump:hover,
+.markers button:hover {
+  background: #ffc06928;
+}
+.markers:not(:empty) {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--gold);
+  margin: 12px 0;
+}
+.partialVideo {
+  width: 100%;
+  max-height: 48vh;
+  background: var(--bg);
+  margin-top: 16px;
+  border-radius: 12px;
+}
+@media (max-width: 810px) {
+  .technique {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .jump {
+    display: flex;
+    margin: 8px 0 0;
+  }
+}
+
+.audit {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.audit button {
+  min-height: 38px;
+}
+.audit p {
+  font-size: 13px;
+}
+.audit button[aria-pressed="true"] {
+  color: var(--bg);
+  background: var(--blue);
+}
+.marking {
+  cursor: crosshair;
+  touch-action: manipulation;
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}

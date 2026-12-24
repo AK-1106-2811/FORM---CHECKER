@@ -1,3 +1,4 @@
+import { ReviewIndex } from "./classifier.js";
 import { $, icon, header, expand, metric } from "./ui.js";
 import { SetTracker, exercises, summary, clamp } from "./motion.js";
 import { Vision } from "./camera.js";
@@ -53,7 +54,7 @@ $("guide").onclick = () =>
     `<h3>01 &nbsp; Film from the side</h3><p>Place a stable camera at hip height. Show one person in good light, including hands and feet. Avoid a wide-angle lens.</p>
 <h3>02 &nbsp; ${exercises[cfg.key][0]}</h3><p>${exercises[cfg.key][5]} Hold the start for a second before each set. Tracking starts automatically.</p>
 <h3>03 &nbsp; Set personal targets</h3><p>The angle is the inside angle at the joint. A straight limb is 180°. Aim at or below your chosen angle, or at or above it for presses. Tempo measures movement time excluding rests. The adjustable defaults are examples, not safety limits.</p>
-<h3>04 &nbsp; Review your set</h3><p>Choose a side-view clip up to 5 minutes or use your camera. The camera ends at the rep goal. Clips run to the end or 50 reps. Compare repetitions with the overlay and save measurements locally. No video is stored.</p>
+<h3>04 &nbsp; Review your set</h3><p>Choose a side-view clip up to 5 minutes or use your camera. The camera ends at the rep goal. Clips run to the end or 50 reps. Compare repetitions with the overlay and save measurements locally. Technique checks highlight visible patterns separately from your personal targets. They can miss mistakes and depend on the camera angle. No video is stored.</p>
 <p>2D measurements depend on camera angle. This tool cannot evaluate injuries or certify safe form.</p>`,
   );
 $("exercise").innerHTML = Object.entries(exercises)
@@ -219,10 +220,23 @@ function fail(message) {
   $("error").hidden = false;
   $("error").textContent = message;
 }
+function restoreFirst(run) {
+  if (!run.first) return;
+  const retry = run.tracker;
+  const prior = run.first.tracker;
+  if (!retry.reps.length || retry.lost / retry.frames >= prior.lost / prior.frames) {
+    run.tracker = prior;
+    run.index = run.first.index;
+  }
+  run.first = null;
+}
 function finish(reason = "") {
+  if (session?.first) restoreFirst(session);
   const prev = stop();
   if (!prev) return;
-  if (prev.tracker.reps.length) review(prev.tracker, source, reason, prev.file);
+  prev.tracker.screen = prev.tracker.lite ? null : prev.index.finish();
+  if (prev.tracker.reps.length || prev.tracker.assess())
+    review(prev.tracker, source, reason, prev.file);
   else if (prev.running)
     fail(
       reason ||
@@ -233,7 +247,10 @@ $("end").onclick = $("endFull").onclick = () => finish();
 $("pause").onclick = () => {
   if (!session?.running) return;
   paused = !paused;
-  if (source === "camera") session.tracker.reset();
+  if (source === "camera") {
+    session.tracker.reset();
+    session.index.flush();
+  }
   $("pause").textContent = paused ? "Resume" : "Pause";
   if (paused) {
     video.pause();
@@ -249,9 +266,10 @@ function report(run, r) {
   $("phase").textContent = r.phase;
   $("signal").textContent = r.quality ? Math.round(r.quality * 100) + "%" : "—";
   if (r.completed) {
-    run.until = performance.now() + 1400;
-    run.feedback = "Rep " + reps.length + " · " + r.completed.cue;
-    speak(reps.length + ". " + r.completed.cue);
+    run.until = performance.now() + (r.completed.form?.flags?.length ? 3200 : 1400);
+    const feedback = r.completed.form?.flags[0] ?? r.completed.cue;
+    run.feedback = "Rep " + reps.length + " · " + feedback;
+    speak(reps.length + ". " + feedback);
   }
   $("cue").textContent = r.quality && performance.now() < run.until ? run.feedback : r.hint;
   $("message").textContent = run.feedback ?? exercises[cfg.key][5];
@@ -263,6 +281,7 @@ function report(run, r) {
 }
 function analyze(run, result, t) {
   const r = run.tracker.process(result.points, t * 1000, video.videoWidth / video.videoHeight);
+  run.index.add(result.points, t * 1000, video.videoWidth / video.videoHeight, !!r.quality);
   if (result.multiple) r.hint = "One athlete at a time";
   if (!result.points.length && !result.multiple) r.hint = "Step into view";
   report(run, r);
@@ -290,10 +309,42 @@ async function scanClip(run) {
       analyze(run, result, t);
       if (session !== run) return;
       $("progress").value = t / video.duration;
-      $("status").textContent = "Analyzing · " + Math.round((100 * t) / video.duration) + "%";
+      $("status").textContent =
+        (run.first ? "Checking again · " : "Analyzing · ") +
+        Math.round((100 * t) / video.duration) +
+        "%";
     }
-    if (session === run) finish();
+    if (session !== run) return;
+    const tracker = run.tracker;
+    if (
+      !run.first &&
+      !tracker.reps.length &&
+      tracker.frames >= 12 &&
+      tracker.lost > tracker.frames * 0.15 &&
+      tracker.lost < tracker.frames
+    ) {
+      run.first = { tracker, index: run.index };
+      run.tracker = new SetTracker(cfg);
+      run.tracker.lite = true;
+      run.index = new ReviewIndex(null, null);
+      run.vision.close();
+      run.vision = new Vision();
+      $("status").textContent = "Checking again";
+      $("message").textContent = "Tracking dropped. Retrying with a second pose model.";
+      $("progress").value = 0;
+      await run.vision.init(true);
+      if (session === run) return scanClip(run);
+      return;
+    }
+    finish();
   } catch {
+    if (session === run && run.first) {
+      run.tracker = run.first.tracker;
+      run.index = run.first.index;
+      run.first = null;
+      finish();
+      return;
+    }
     if (session === run)
       fail("Could not decode this clip. Try a local MP4 or WebM with a seekable timeline.");
   }
@@ -329,6 +380,7 @@ async function begin(file) {
   const run = (session = {
     vision: new Vision(),
     tracker: new SetTracker(cfg),
+    index: new ReviewIndex(cfg.key, cfg.side),
     prev: -1,
     flip: !file && mirror && facing === "user",
     file,

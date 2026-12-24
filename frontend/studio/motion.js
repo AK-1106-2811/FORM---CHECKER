@@ -67,12 +67,29 @@ export const visible = (p) =>
 export function measure(p, ids, ratio) {
   return angle(...ids.map((i) => p[i] && { x: p[i].x * ratio, y: p[i].y }));
 }
-export function selectSide(p, key, preferred) {
+export function selectSide(p, key, preferred, ratio = 1) {
   const ids = exercises[key][2];
   const need = [
     ...new Set([...ids, 11, 23, ...(["squat", "hinge", "split", "push"].includes(key) ? [27] : [])]),
   ];
   const score = [0, 1].map((s) => Math.min(...need.map((i) => (visible(p[i + s]) ? p[i + s].v : 0))));
+  // Rear legs can have higher landmark confidence. Among clearly separated
+  // ankles, favor the front foot using the more horizontal heel-to-toe axis.
+  if (key === "split" && preferred == null && visible(p[27]) && visible(p[28])) {
+    const step = (p[27].x - p[28].x) * ratio;
+    const direction = [0, 1].map((s) =>
+      visible(p[31 + s]) && visible(p[29 + s]) ? (p[31 + s].x - p[29 + s].x) * ratio : 0,
+    );
+    const [a, b] = direction.sort((a, b) => Math.abs(b) - Math.abs(a));
+    if (
+      Math.abs(step) > 0.12 &&
+      Math.abs(a) > 0.035 &&
+      (a * b >= 0 || Math.abs(a) > 1.25 * Math.abs(b))
+    ) {
+      const s = step * a > 0 ? 0 : 1;
+      return { s, quality: score[s] };
+    }
+  }
   const s = preferred ?? (score[0] >= score[1] ? 0 : 1);
   return { s, quality: score[s] };
 }
@@ -90,6 +107,161 @@ export function summary(reps) {
         : Math.round(100 * clamp(1 - Math.sqrt(mean(times.map((t) => (t - avg) ** 2))) / avg, 0, 1)),
   };
 }
+// Keep only scalars for partial movements. Pose replay is reserved for complete reps.
+function observation({ points: p, s, ratio, value, t }) {
+  const tilt = (i, j) => Math.atan2((p[i + s].x - p[j + s].x) * ratio, p[i + s].y - p[j + s].y) / rad;
+  const joint = (...ids) =>
+    ids.every((i) => visible(p[i + s])) ? measure(p, bySide(ids, s), ratio) : NaN;
+  return {
+    s,
+    t,
+    value,
+    lean: tilt(23, 11),
+    arm: visible(p[13 + s]) ? tilt(13, 11) : NaN,
+    knee: joint(23, 25, 27),
+    line: joint(11, 23, 27),
+    thigh: visible(p[25 + s]) ? 90 - Math.abs(tilt(25, 23)) : NaN,
+    foot: visible(p[27 + s]) ? p[27 + s].x * ratio : NaN,
+    torso: Math.hypot((p[23 + s].x - p[11 + s].x) * ratio, p[23 + s].y - p[11 + s].y),
+  };
+}
+// Use percentiles to suppress one-frame spikes and never fill invisible joints.
+export function assessForm(key, rows) {
+  if (rows.length < 8 || rows.at(-1).t - rows[0].t < 550) return null;
+  const pct = (field, q, abs = false) => {
+    const a = rows
+      .map((r) => r[field])
+      .filter(Number.isFinite)
+      .map((v) => (abs ? Math.abs(v) : v))
+      .sort((a, b) => a - b);
+    if (a.length < rows.length * 0.8) return NaN;
+    const k = Math.max(1, Math.floor(a.length * q));
+    return a[Math.min(a.length - 2, k)];
+  };
+  const low = Math.round(pct("value", 0.05)),
+    high = Math.round(pct("value", 0.95));
+  if (!Number.isFinite(high - low) || high - low < 25) return null;
+  const flags = [],
+    moments = [];
+  const check = (condition, message, field, goal, abs = false) => {
+    if (!condition) return;
+    const distance = (r) => Math.abs((abs ? Math.abs(r[field]) : r[field]) - goal);
+    const frame = rows
+      .filter((r) => Number.isFinite(r[field]))
+      .reduce((a, b) => (distance(a) < distance(b) ? a : b));
+    flags.push(message);
+    moments.push(frame.t);
+  };
+  const lean = Math.round(pct("lean", 0.95) - pct("lean", 0.05));
+  const thigh = Math.round(pct("thigh", 0.08));
+  switch (key) {
+    case "push": {
+      const bend = Math.round(180 - pct("line", 0.1));
+      if (!Number.isFinite(bend)) return null;
+      check(
+        bend > 21,
+        `Hip line bent about ${bend}° from straight. Check shoulder, hip and ankle alignment.`,
+        "line",
+        180 - bend,
+      );
+      check(
+        low > 105,
+        `Elbow angle stayed near ${low}° at the low end. Review push-up depth.`,
+        "value",
+        low,
+      );
+      break;
+    }
+    case "curl": {
+      const swing = Math.round(pct("arm", 0.95) - pct("arm", 0.05));
+      if (!Number.isFinite(swing) || swing > 95) return null;
+      check(
+        swing > 44,
+        `Upper arm swung ${swing}°. Check elbow drift.`,
+        "arm",
+        pct("arm", 0.95, true),
+        true,
+      );
+      check(
+        lean > 18,
+        `Torso angle changed ${lean}°. Check for rocking.`,
+        "lean",
+        pct("lean", 0.95, true),
+        true,
+      );
+      check(
+        low > 85,
+        `Smallest sustained elbow angle was ${low}°. Review the top of the curl.`,
+        "value",
+        low,
+      );
+      break;
+    }
+    case "press":
+      check(high < 147, `Elbow reached about ${high}°. Review overhead extension.`, "value", high);
+      check(
+        lean > 18,
+        `Torso angle changed ${lean}°. Check for rocking under the press.`,
+        "lean",
+        pct("lean", 0.95, true),
+        true,
+      );
+      check(low > 115, `Elbow stayed near ${low}° at the low end. Review the return.`, "value", low);
+      break;
+    case "squat":
+      if (!Number.isFinite(thigh) || pct("lean", 0.9, true) > 90) return null;
+      check(
+        thigh > 16 && low > 95,
+        `Thigh stayed about ${thigh}° above horizontal. Compare depth with your plan.`,
+        "thigh",
+        thigh,
+      );
+      check(
+        pct("lean", 0.9, true) > 55,
+        "Large forward torso angle. Review trunk position and camera placement.",
+        "lean",
+        pct("lean", 0.9, true),
+        true,
+      );
+      break;
+    case "split": {
+      const shift = Math.round((100 * (pct("foot", 0.95) - pct("foot", 0.05))) / pct("torso", 0.5));
+      if (!Number.isFinite(shift + thigh) || shift > 65) return null;
+      check(
+        shift > 35,
+        `Ankle shifted ${shift}% of torso length. Check foot placement and camera stability.`,
+        "foot",
+        pct("foot", 0.95),
+      );
+      check(
+        thigh > 19 && low > 105,
+        `Thigh stayed about ${thigh}° above horizontal. Check depth and working side.`,
+        "thigh",
+        thigh,
+      );
+      break;
+    }
+    case "hinge": {
+      const knee = Math.round(pct("knee", 0.1));
+      if (!Number.isFinite(knee)) return null;
+      check(
+        knee < 110 && pct("lean", 0.9, true) < 48,
+        `Knee angle reached about ${knee}° with little torso tilt. Check for a squat pattern.`,
+        "knee",
+        knee,
+      );
+      check(
+        high < 145,
+        `Hip angle reached about ${high}°. Review the return to standing.`,
+        "value",
+        high,
+      );
+      break;
+    }
+  }
+  return { low, high, flags, moments, start: rows[0].t, end: rows.at(-1).t, side: rows[0].s };
+}
+
 export class SetTracker {
   constructor(config) {
     this.cfg = { ...config };
@@ -98,9 +270,11 @@ export class SetTracker {
     this.lost = 0;
     this.frames = 0;
     this.skipped = 0;
+    this.windows = [];
     this.reset();
   }
   reset() {
+    this.window = null;
     this.ready = false;
     this.hold = null;
     this.side = null;
@@ -108,6 +282,16 @@ export class SetTracker {
     this.active = null;
     this.smooth = null;
     this.startPose = null;
+  }
+  assess() {
+    // Use the longest uninterrupted view with measurable motion. Never
+    // splice across a pause, side change or a period of missing tracking.
+    const sorted = this.windows.slice().sort((a, b) => b.length - a.length);
+    for (const window of sorted) {
+      const check = assessForm(this.cfg.key, window);
+      if (check) return check;
+    }
+    return null;
   }
   gap(t) {
     if (this.last != null && t - this.last > 480) {
@@ -120,7 +304,7 @@ export class SetTracker {
     this.gap(t);
     const { key, side, target, tempo } = this.cfg;
     const press = key === "press";
-    const { s, quality } = selectSide(points, key, this.side ?? side);
+    const { s, quality } = selectSide(points, key, this.side ?? side, ratio);
     const ids = bySide(exercises[key][2], s);
     const raw = measure(points, ids, ratio);
     const invalid = (hint) => {
@@ -129,7 +313,20 @@ export class SetTracker {
       this.hold = null;
       return { hint, quality: 0, phase: "Waiting" };
     };
-    if (!quality || !Number.isFinite(raw)) return invalid("Keep your working side fully in frame");
+    if (key === "split" && side == null && visible(points[27]) && visible(points[28])) {
+      if (Math.abs(points[27].x - points[28].x) * ratio < 0.1)
+        return invalid("Show both feet in a split stance from the side");
+      if (this.side != null && selectSide(points, key, null, ratio).s !== s)
+        return invalid("Keep the front leg visible or choose the working side");
+    }
+    if (
+      !quality ||
+      !Number.isFinite(raw) ||
+      !Number.isFinite(t) ||
+      !Number.isFinite(ratio) ||
+      ratio <= 0
+    )
+      return invalid("Keep your working side fully in frame");
     const a = points[11],
       b = points[12],
       hip = points[23 + s],
@@ -147,13 +344,22 @@ export class SetTracker {
     )
       return invalid("Check your starting position");
     if (this.last !== null && t <= this.last) return invalid("Waiting for a new frame");
-    const alpha = this.last === null ? 1 : 1 - Math.exp(-(t - this.last) / 65);
+    const tau = key === "push" ? 32 : 65;
+    const alpha =
+      this.last === null || this.previousSide !== s ? 1 : 1 - Math.exp(-(t - this.last) / tau);
+    if (this.previousSide !== s) this.hold = null;
+    this.previousSide = s;
     this.last = t;
     this.smooth = this.smooth == null ? raw : this.smooth + (raw - this.smooth) * alpha;
     const value = Math.round(this.smooth);
     // In this internal coordinate all movements begin at high extension.
     const x = press ? 240 - value : value;
     const sample = { t, x, value, s, quality, points, ratio };
+    if (!this.window || this.window.at(-1).s !== s) {
+      this.window = [];
+      this.windows.push(this.window);
+    }
+    if (!this.window.length || t - this.window.at(-1).t >= 60) this.window.push(observation(sample));
     const result = { ...sample, phase: "Ready", hint: "Begin when ready" };
     if (!this.ready) {
       result.phase = "Setup";
@@ -165,10 +371,12 @@ export class SetTracker {
       if (t - this.hold < 220) return { ...result, hint: "Hold your start position" };
       this.side = s;
       this.ready = true;
-      this.rest = x;
+      this.rest = press ? Math.min(x, 177) : x;
     }
     if (!this.active) {
-      if (x > this.rest) this.rest = x;
+      // An almost end-on upper arm can collapse to an apparent zero angle.
+      // A press can still return to a bent elbow without matching that outlier.
+      if (x > this.rest) this.rest = press ? Math.min(x, 177) : x;
       if (x > this.rest - 14) {
         this.startPose = sample;
         return result;
@@ -214,7 +422,8 @@ export class SetTracker {
       : reached
         ? "Range target reached"
         : "Move at your own pace";
-    if (x < Math.max(rep.top - 12, press ? 120 : 145)) return result;
+    const returnThreshold = press ? clamp(rep.top - 12, 125, 165) : Math.max(rep.top - 12, 145);
+    if (x < returnThreshold || (press && x - rep.min < 25)) return result;
     this.active = null;
     this.startPose = sample;
     const ms = t - rep.start;
@@ -243,6 +452,7 @@ export class SetTracker {
             : "Slower than target"
           : "On target",
     };
+    completed.form = assessForm(key, rep.samples.map(observation));
     this.reps.push(completed);
     this.history.push(rep.samples);
     return { ...result, completed, phase: "Complete", hint: completed.cue };

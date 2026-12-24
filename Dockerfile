@@ -3,7 +3,7 @@ WORKDIR /ui
 COPY frontend/package*.json frontend/assets.mjs ./
 RUN npm ci --ignore-scripts --no-audit --no-fund && node assets.mjs
 COPY frontend/motion.test.js ./
-COPY frontend/studio/motion.js frontend/studio/demo.js frontend/studio/marker.js studio/
+COPY frontend/studio/motion.js frontend/studio/demo.js frontend/studio/marker.js frontend/studio/classifier.js frontend/studio/models.js frontend/studio/signals.js frontend/studio/audit.js frontend/studio/ui.js studio/
 RUN npm test
 
 FROM maven:3.9-eclipse-temurin-25 AS build

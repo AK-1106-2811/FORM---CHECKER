@@ -1,9 +1,10 @@
 import { FilesetResolver, PoseLandmarker } from "./vendor/vision_bundle.mjs";
-export async function loadModel() {
+export async function loadModel(lite = false) {
   const files = await FilesetResolver.forVisionTasks(new URL("./vendor", import.meta.url).href);
   return PoseLandmarker.createFromOptions(files, {
     baseOptions: {
-      modelAssetPath: new URL("./vendor/pose.task", import.meta.url).href,
+      modelAssetPath: new URL(lite ? "./vendor/pose-lite.task" : "./vendor/pose.task", import.meta.url)
+        .href,
       delegate: "CPU",
     },
     runningMode: "VIDEO",

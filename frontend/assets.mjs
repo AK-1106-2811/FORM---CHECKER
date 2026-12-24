@@ -41,18 +41,33 @@ writeFileSync(
   out + "icons.svg",
   '<svg xmlns="http://www.w3.org/2000/svg">' + symbols.join("") + "</svg>",
 );
-const model = process.env.POSE_FILE
-  ? readFileSync(process.env.POSE_FILE)
-  : Buffer.from(
-      await (
-        await fetch(
-          "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
-        )
-      ).arrayBuffer(),
-    );
-if (
-  createHash("sha256").update(model).digest("hex") !==
-  "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
-)
-  throw Error("Unexpected pose model");
-writeFileSync(out + "pose.task", model);
+
+// Pin both model revisions. Lite loads in the browser only for an interrupted upload.
+async function poseAsset(variant, local, filename, sha) {
+  const bytes = local
+    ? readFileSync(local)
+    : Buffer.from(
+        await (
+          await fetch(
+            `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${variant}/float16/1/pose_landmarker_${variant}.task`,
+          )
+        ).arrayBuffer(),
+      );
+  if (createHash("sha256").update(bytes).digest("hex") !== sha)
+    throw Error("Unexpected " + variant + " pose model");
+  writeFileSync(out + filename, bytes);
+}
+await Promise.all([
+  poseAsset(
+    "full",
+    process.env.POSE_FILE,
+    "pose.task",
+    "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1",
+  ),
+  poseAsset(
+    "lite",
+    process.env.POSE_LITE_FILE,
+    "pose-lite.task",
+    "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+  ),
+]);

@@ -3,7 +3,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.init) {
       engine = await import("./vision.js");
-      model = await engine.loadModel();
+      model = await engine.loadModel(data.lite);
       self.postMessage({ ready: true });
     } else self.postMessage(engine.infer(model, data.frame, data.t));
   } catch (error) {
